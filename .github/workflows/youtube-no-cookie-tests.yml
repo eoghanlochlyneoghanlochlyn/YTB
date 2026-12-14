@@ -54,7 +54,7 @@ jobs:
             yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL" 2>&1 | tee -a "$LOG"
             DOWNLOAD_STATUS=${PIPESTATUS[0]}
           else
-            DOWNLOAD_STATUS= skipped
+            DOWNLOAD_STATUS=skipped
           fi
           echo "DOWNLOAD_EXIT=$DOWNLOAD_STATUS" | tee -a "$LOG"
           [ "$FORMAT_STATUS" -eq 0 ] && [ "$DOWNLOAD_STATUS" -eq 0 ]
