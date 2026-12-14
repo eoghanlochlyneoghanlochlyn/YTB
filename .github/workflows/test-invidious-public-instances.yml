@@ -1,0 +1,137 @@
+name: Test Invidious public instances
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test-invidious:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Test public Invidious APIs and download a real file
+        id: test
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, time
+          from pathlib import Path
+          from urllib.parse import urlparse
+          import requests
+
+          VIDEO_ID = "Gizgl2YhIWo"
+          MAX_BYTES = 49 * 1024 * 1024
+          INSTANCES = [
+              "https://inv.nadeko.net",
+              "https://invidious.nerdvpn.de",
+              "https://yt.chocolatemoo53.com",
+              "https://invidious.tiekoetter.com",
+          ]
+          session = requests.Session()
+          session.headers.update({
+              "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+              "Accept": "application/json,*/*",
+          })
+          report = []
+          Path("invidious-test").mkdir(exist_ok=True)
+
+          for base in INSTANCES:
+              row = {"instance": base}
+              started = time.time()
+              try:
+                  r = session.get(f"{base}/api/v1/videos/{VIDEO_ID}?region=US", timeout=35)
+                  row["metadata_http"] = r.status_code
+                  row["metadata_seconds"] = round(time.time()-started, 2)
+                  if r.status_code != 200:
+                      row["error"] = r.text[:500]
+                      report.append(row)
+                      continue
+                  try:
+                      data = r.json()
+                  except Exception as e:
+                      row["error"] = f"metadata JSON parse failed: {e}; body={r.text[:300]}"
+                      report.append(row)
+                      continue
+                  row["title"] = data.get("title")
+                  row["duration_seconds"] = data.get("lengthSeconds")
+                  streams = data.get("formatStreams") or []
+                  eligible = []
+                  for item in streams:
+                      label = str(item.get("qualityLabel") or item.get("quality") or "")
+                      height = item.get("resolution") or ""
+                      import re
+                      match = re.search(r"(\\d+)p", label) or re.search(r"(\\d+)p", str(height))
+                      h = int(match.group(1)) if match else 9999
+                      if h <= 480 and item.get("url"):
+                          eligible.append((h, item))
+                  eligible.sort(key=lambda x: x[0], reverse=True)
+                  row["muxed_streams_under_480p"] = len(eligible)
+                  if not eligible:
+                      row["error"] = "No muxed formatStreams at <=480p. adaptiveFormats are not downloaded in this test."
+                      report.append(row)
+                      continue
+
+                  h, chosen = eligible[0]
+                  row["selected_quality"] = chosen.get("qualityLabel") or chosen.get("quality")
+                  dl_started = time.time()
+                  resp = session.get(chosen["url"], stream=True, timeout=(25, 60))
+                  row["download_http"] = resp.status_code
+                  if resp.status_code != 200:
+                      row["error"] = f"stream returned HTTP {resp.status_code}"
+                      report.append(row)
+                      continue
+                  path = Path("invidious-test") / (urlparse(base).hostname + ".media")
+                  total = 0
+                  with path.open("wb") as f:
+                      for chunk in resp.iter_content(1024 * 512):
+                          if not chunk:
+                              continue
+                          total += len(chunk)
+                          if total > MAX_BYTES:
+                              row["error"] = "Download exceeded 49 MiB cap; stopped."
+                              break
+                          f.write(chunk)
+                  row["download_bytes"] = total
+                  row["download_seconds"] = round(time.time()-dl_started, 2)
+                  if path.exists() and path.stat().st_size:
+                      probe = subprocess.run(
+                          ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
+                           "-of", "json", str(path)], capture_output=True, text=True, timeout=30
+                      )
+                      if probe.returncode == 0:
+                          row["ffprobe_valid"] = True
+                          row["media_probe"] = json.loads(probe.stdout)
+                          row["result"] = "SUCCESS"
+                      else:
+                          row["ffprobe_valid"] = False
+                          row["error"] = probe.stderr[-700:]
+                      if row.get("result") != "SUCCESS":
+                          path.unlink(missing_ok=True)
+                  else:
+                      row["error"] = row.get("error", "Downloaded zero bytes.")
+              except Exception as e:
+                  row["error"] = f"{type(e).__name__}: {e}"
+              report.append(row)
+              print(json.dumps(row, ensure_ascii=False))
+              time.sleep(2)
+
+          Path("invidious-test/report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+          successes = sum(1 for x in report if x.get("result") == "SUCCESS")
+          print(f"\nSUMMARY: {successes}/{len(report)} instances produced a valid media file.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"successes={successes}\n")
+          PY
+      - name: Upload diagnostics and successful media
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: invidious-public-instance-test
+          path: invidious-test/
+          if-no-files-found: warn
+          retention-days: 3
