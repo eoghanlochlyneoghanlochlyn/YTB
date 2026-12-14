@@ -159,8 +159,9 @@ def main():
             log.info("Baseline created for %s (%d recent feed entries)", channel_name, len(videos))
             continue
 
-        new_videos = [v for v in reversed(videos) if v["id"] not in sent]
-        for video in new_videos[:max_per_channel]:
+        # YouTube RSS is newest-first: take the newest unseen entries, then post them oldest-first.
+        new_videos = [v for v in videos if v["id"] not in sent]
+        for video in reversed(new_videos[:max_per_channel]):
             video_id = video["id"]
             try:
                 log.info("Inspecting %s — %s", channel_name, video["title"])
