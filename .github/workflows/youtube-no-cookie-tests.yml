@@ -1,0 +1,116 @@
+name: YouTube no-cookie extraction tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/youtube-no-cookie-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-no-cookie-tests
+  cancel-in-progress: false
+
+jobs:
+  compare-methods:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install yt-dlp
+        run: |
+          mkdir -p test-output
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade yt-dlp
+
+      - name: Test method 1 - guest player client without PO Token
+        id: client_test
+        continue-on-error: true
+        shell: bash
+        run: |
+          URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
+          {
+            echo "METHOD 1: web_embedded guest client; no cookies; no PO Token"
+            yt-dlp --version
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" --simulate -F "$URL"
+            echo "FORMAT_LIST_EXIT=$?"
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL"
+            echo "DOWNLOAD_EXIT=$?"
+          } 2>&1 | tee test-output/method1.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Install bgutil PO Token provider
+        run: |
+          python -m pip install --upgrade bgutil-ytdlp-pot-provider
+          git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bgutil-ytdlp-pot-provider
+          cd /tmp/bgutil-ytdlp-pot-provider/server
+          npm ci
+          npx tsc
+          node build/main.js > "$GITHUB_WORKSPACE/test-output/bgutil-server.log" 2>&1 &
+          echo $! > "$GITHUB_WORKSPACE/test-output/bgutil-server.pid"
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null http://127.0.0.1:4416; then
+              echo "bgutil HTTP server is accepting connections"
+              break
+            fi
+            sleep 1
+          done
+          kill -0 "$(cat "$GITHUB_WORKSPACE/test-output/bgutil-server.pid")"
+
+      - name: Test method 2 - mweb with automatic bgutil PO Token
+        id: pot_test
+        continue-on-error: true
+        shell: bash
+        run: |
+          URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
+          {
+            echo "METHOD 2: mweb + bgutil PO Token provider; no cookies"
+            yt-dlp --version
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" --simulate -F "$URL"
+            echo "FORMAT_LIST_EXIT=$?"
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method2-%(id)s.%(ext)s" "$URL"
+            echo "DOWNLOAD_EXIT=$?"
+          } 2>&1 | tee test-output/method2.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Summarize test results
+        if: always()
+        run: |
+          {
+            echo "## YouTube no-cookie test results"
+            echo "- Video: Gizgl2YhIWo"
+            echo "- Both tests run without cookies and without Telegram credentials."
+            echo "- Method 1: web_embedded guest client"
+            echo "- Method 2: mweb + bgutil automatic PO Token provider"
+            echo
+            for f in test-output/method1.log test-output/method2.log test-output/bgutil-server.log; do
+              if [ -f "$f" ]; then
+                echo "### $f"
+                grep -E "PO Token Providers|Generating a .* PO Token|ERROR:|WARNING:|FORMAT_LIST_EXIT|DOWNLOAD_EXIT|Available formats|has no formats|Sign in to confirm|403|GVS" "$f" | tail -n 80 || true
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload diagnostic logs and any downloaded test files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-no-cookie-test-results
+          path: test-output/
+          if-no-files-found: warn
+          retention-days: 7
