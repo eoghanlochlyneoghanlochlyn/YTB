@@ -45,6 +45,36 @@ jobs:
         run: |
           bash setup.sh 2>&1 | tee ../downloadfx-setup.log
 
+      - name: Repair DownloadFX setup on current GitHub runner
+        working-directory: downloadfx
+        run: |
+          set -euo pipefail
+
+          # DownloadFX setup.sh assumes venv/bin/pip exists. uv-created venvs
+          # on this runner do not include pip, so install through uv directly.
+          if [ ! -x .venv/bin/yt-dlp ]; then
+            "$HOME/.local/bin/uv" pip install --python .venv/bin/python -U pip \
+              'yt-dlp[default]' curl_cffi bgutil-ytdlp-pot-provider yt-dlp-ejs
+          fi
+          .venv/bin/yt-dlp --version
+
+          mkdir -p bin
+          ln -sf /usr/bin/ffmpeg bin/ffmpeg
+          ln -sf /usr/bin/ffprobe bin/ffprobe
+
+          # Complete the PO-token provider setup that setup.sh did not reach.
+          if [ ! -f bgutil-provider/build/main.js ]; then
+            rm -rf /tmp/bgutil-ytdlp-pot-provider
+            git clone --quiet --depth 1 -b 2.0.0 \
+              https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git \
+              /tmp/bgutil-ytdlp-pot-provider
+            mkdir -p bgutil-provider
+            cp -r /tmp/bgutil-ytdlp-pot-provider/server/. bgutil-provider/
+            (cd bgutil-provider && npm ci --silent && npm exec tsc)
+          fi
+          test -f bgutil-provider/build/main.js
+          echo "DownloadFX runtime, yt-dlp, ffmpeg and PO-token provider are ready."
+
       - name: Resolve and download test video through DownloadFX API
         env:
           TEST_VIDEO_URL: https://www.youtube.com/watch?v=Gizgl2YhIWo
