@@ -1,0 +1,160 @@
+name: Test DownloadFX YouTube Pipeline
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/test-downloadfx.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downloadfx-youtube-test
+  cancel-in-progress: false
+
+jobs:
+  test-downloadfx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout YTB test harness
+        uses: actions/checkout@v4
+
+      - name: Checkout DownloadFX
+        uses: actions/checkout@v4
+        with:
+          repository: efxtv/downloadfx-yt
+          ref: main
+          path: downloadfx
+
+      - name: Set up runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: downloadfx/package-lock.json
+
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-venv
+
+      - name: Install DownloadFX dependencies and PO-token provider
+        working-directory: downloadfx
+        run: |
+          bash setup.sh 2>&1 | tee ../downloadfx-setup.log
+
+      - name: Resolve and download test video through DownloadFX API
+        env:
+          TEST_VIDEO_URL: https://www.youtube.com/watch?v=Gizgl2YhIWo
+          MAX_BYTES: 51380224
+        run: |
+          set -euo pipefail
+          mkdir -p test-output
+          cd downloadfx
+          node server.js > ../downloadfx-server.log 2>&1 &
+          SERVER_PID=$!
+          echo "$SERVER_PID" > ../downloadfx-server.pid
+          cd ..
+
+          cleanup() {
+            if [ -f downloadfx-server.pid ]; then
+              kill "$(cat downloadfx-server.pid)" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3100/ >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+
+          echo "Requesting video metadata from DownloadFX..."
+          HTTP_CODE=$(curl -sS -o test-output/info.json -w "%{http_code}" \
+            -H "Content-Type: application/json" \
+            -d "{\"url\":\"$TEST_VIDEO_URL\"}" \
+            http://127.0.0.1:3100/api/info)
+          echo "Metadata HTTP status: $HTTP_CODE"
+          cat test-output/info.json
+          test "$HTTP_CODE" = "200"
+
+          python3 - <<'PY'
+          import json, os
+          with open("test-output/info.json", encoding="utf-8") as f:
+              data = json.load(f)
+          if not data.get("ok"):
+              raise SystemExit("DownloadFX did not return usable video metadata")
+          formats = data.get("progressive") or []
+          limit = int(os.environ["MAX_BYTES"])
+          candidates = []
+          for item in formats:
+              height = int(item.get("height") or 0)
+              size = item.get("size")
+              if height <= 480 and item.get("hasAudio") and size and int(size) <= limit:
+                  candidates.append(item)
+          if not candidates:
+              print("Available progressive formats:")
+              for item in formats:
+                  print(item)
+              raise SystemExit("No muxed format <=480p with a known estimated size <=49 MiB")
+          candidates.sort(key=lambda x: (int(x.get("height") or 0), int(x.get("size") or 0)), reverse=True)
+          chosen = candidates[0]
+          with open("test-output/selection.env", "w") as f:
+              f.write("FORMAT_ID=" + str(chosen["formatId"]) + "\n")
+              f.write("FORMAT_EXT=" + str(chosen.get("ext") or "mp4") + "\n")
+              f.write("FORMAT_HEIGHT=" + str(chosen.get("height") or 0) + "\n")
+              f.write("FORMAT_SIZE=" + str(chosen.get("size") or 0) + "\n")
+          print("Selected format:", chosen)
+          PY
+
+          source test-output/selection.env
+          echo "Downloading format $FORMAT_ID ($FORMAT_HEIGHT p; estimated $FORMAT_SIZE bytes)..."
+          curl --fail --show-error --location --max-time 600 \
+            --get \
+            --data-urlencode "url=$TEST_VIDEO_URL" \
+            --data-urlencode "formatId=$FORMAT_ID" \
+            --data-urlencode "title=downloadfx-test" \
+            --data-urlencode "ext=$FORMAT_EXT" \
+            --data-urlencode "size=$FORMAT_SIZE" \
+            --data-urlencode "kind=video" \
+            "http://127.0.0.1:3100/api/download" \
+            --output "test-output/downloadfx-test.$FORMAT_EXT"
+
+          FILE="test-output/downloadfx-test.$FORMAT_EXT"
+          ACTUAL_BYTES=$(stat -c%s "$FILE")
+          echo "Downloaded bytes: $ACTUAL_BYTES"
+          if [ "$ACTUAL_BYTES" -le 0 ] || [ "$ACTUAL_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "Downloaded file violates the 49 MiB upload limit."
+            exit 1
+          fi
+
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_type,height -of json "$FILE" | tee test-output/ffprobe.json
+          python3 - <<'PY'
+          import json
+          with open("test-output/ffprobe.json", encoding="utf-8") as f:
+              info = json.load(f)
+          streams = info.get("streams", [])
+          if not any(s.get("codec_type") == "video" for s in streams):
+              raise SystemExit("Downloaded file has no video stream")
+          if not any(s.get("codec_type") == "audio" for s in streams):
+              raise SystemExit("Downloaded file has no audio stream")
+          heights = [int(s["height"]) for s in streams if s.get("codec_type") == "video" and s.get("height")]
+          if heights and max(heights) > 480:
+              raise SystemExit("Downloaded video exceeds 480p")
+          print("PASS: valid playable video+audio, <=480p.")
+          PY
+
+      - name: Upload diagnostics and downloaded sample
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloadfx-youtube-test
+          path: |
+            downloadfx-setup.log
+            downloadfx-server.log
+            test-output/
+          if-no-files-found: warn
+          retention-days: 3
