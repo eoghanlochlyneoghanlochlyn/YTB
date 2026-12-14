@@ -177,11 +177,22 @@ def main():
             continue
 
         if channel_id not in initialized and baseline:
-            for video in videos:
+            # YouTube's channel Atom feed is newest-first. Mark older feed entries
+            # as historical, but deliberately leave the newest video unmarked so
+            # it is processed and posted during this first run.
+            older_videos = videos[1:]
+            for video in older_videos:
                 sent.add(video["id"])
             initialized.add(channel_id)
-            log.info("Baseline created for %s (%d recent feed entries); no old videos posted", channel_name, len(videos))
-            continue
+            if videos:
+                log.info(
+                    "Initial baseline for %s: %d older videos skipped; newest video %s will be processed",
+                    channel_name,
+                    len(older_videos),
+                    videos[0]["id"],
+                )
+            else:
+                log.info("Initial baseline for %s: feed is empty", channel_name)
 
         new_videos = [v for v in videos if v["id"] not in sent]
         for video in reversed(new_videos[:max_per_channel]):
