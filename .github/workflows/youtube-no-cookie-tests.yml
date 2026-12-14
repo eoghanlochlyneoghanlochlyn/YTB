@@ -44,15 +44,20 @@ jobs:
         shell: bash
         run: |
           URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
-          {
-            echo "METHOD 1: web_embedded guest client; no cookies; no PO Token"
-            yt-dlp --version
-            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" --simulate -F "$URL"
-            echo "FORMAT_LIST_EXIT=$?"
-            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL"
-            echo "DOWNLOAD_EXIT=$?"
-          } 2>&1 | tee test-output/method1.log
-          test ${PIPESTATUS[0]} -eq 0
+          LOG="test-output/method1.log"
+          echo "METHOD 1: web_embedded guest client; no cookies; no PO Token" | tee "$LOG"
+          yt-dlp --version 2>&1 | tee -a "$LOG"
+          yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -F "$URL" 2>&1 | tee -a "$LOG"
+          FORMAT_STATUS=${PIPESTATUS[0]}
+          echo "FORMAT_LIST_EXIT=$FORMAT_STATUS" | tee -a "$LOG"
+          if [ "$FORMAT_STATUS" -eq 0 ]; then
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL" 2>&1 | tee -a "$LOG"
+            DOWNLOAD_STATUS=${PIPESTATUS[0]}
+          else
+            DOWNLOAD_STATUS= skipped
+          fi
+          echo "DOWNLOAD_EXIT=$DOWNLOAD_STATUS" | tee -a "$LOG"
+          [ "$FORMAT_STATUS" -eq 0 ] && [ "$DOWNLOAD_STATUS" -eq 0 ]
 
       - name: Install bgutil PO Token provider
         run: |
@@ -78,15 +83,20 @@ jobs:
         shell: bash
         run: |
           URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
-          {
-            echo "METHOD 2: mweb + bgutil PO Token provider; no cookies"
-            yt-dlp --version
-            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" --simulate -F "$URL"
-            echo "FORMAT_LIST_EXIT=$?"
-            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method2-%(id)s.%(ext)s" "$URL"
-            echo "DOWNLOAD_EXIT=$?"
-          } 2>&1 | tee test-output/method2.log
-          test ${PIPESTATUS[0]} -eq 0
+          LOG="test-output/method2.log"
+          echo "METHOD 2: mweb + bgutil PO Token provider; no cookies" | tee "$LOG"
+          yt-dlp --version 2>&1 | tee -a "$LOG"
+          yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" -F "$URL" 2>&1 | tee -a "$LOG"
+          FORMAT_STATUS=${PIPESTATUS[0]}
+          echo "FORMAT_LIST_EXIT=$FORMAT_STATUS" | tee -a "$LOG"
+          if [ "$FORMAT_STATUS" -eq 0 ]; then
+            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method2-%(id)s.%(ext)s" "$URL" 2>&1 | tee -a "$LOG"
+            DOWNLOAD_STATUS=${PIPESTATUS[0]}
+          else
+            DOWNLOAD_STATUS=skipped
+          fi
+          echo "DOWNLOAD_EXIT=$DOWNLOAD_STATUS" | tee -a "$LOG"
+          [ "$FORMAT_STATUS" -eq 0 ] && [ "$DOWNLOAD_STATUS" -eq 0 ]
 
       - name: Summarize test results
         if: always()
