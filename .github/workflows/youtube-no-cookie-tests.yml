@@ -36,7 +36,7 @@ jobs:
         run: |
           mkdir -p test-output
           python -m pip install --upgrade pip
-          python -m pip install --upgrade yt-dlp
+          python -m pip install --upgrade "yt-dlp[default]"
 
       - name: Test method 1 - guest player client without PO Token
         id: client_test
@@ -45,13 +45,13 @@ jobs:
         run: |
           URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
           LOG="test-output/method1.log"
-          echo "METHOD 1: web_embedded guest client; no cookies; no PO Token" | tee "$LOG"
+          echo "METHOD 1: tv,web_safari guest clients; no cookies; no PO Token" | tee "$LOG"
           yt-dlp --version 2>&1 | tee -a "$LOG"
-          yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -F "$URL" 2>&1 | tee -a "$LOG"
+          yt-dlp -v --ignore-config --no-cookies --js-runtimes node --extractor-args "youtube:player_client=tv,web_safari" -F "$URL" 2>&1 | tee -a "$LOG"
           FORMAT_STATUS=${PIPESTATUS[0]}
           echo "FORMAT_LIST_EXIT=$FORMAT_STATUS" | tee -a "$LOG"
           if [ "$FORMAT_STATUS" -eq 0 ]; then
-            yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player_client=web_embedded" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL" 2>&1 | tee -a "$LOG"
+            yt-dlp -v --ignore-config --no-cookies --js-runtimes node --extractor-args "youtube:player_client=tv,web_safari" -f "best[height<=480][ext=mp4]/best[height<=480]" --max-filesize 49M --no-part --no-progress -o "test-output/method1-%(id)s.%(ext)s" "$URL" 2>&1 | tee -a "$LOG"
             DOWNLOAD_STATUS=${PIPESTATUS[0]}
           else
             DOWNLOAD_STATUS=skipped
@@ -84,7 +84,7 @@ jobs:
         run: |
           URL="https://www.youtube.com/watch?v=Gizgl2YhIWo"
           LOG="test-output/method2.log"
-          echo "METHOD 2: mweb + bgutil PO Token provider; no cookies" | tee "$LOG"
+          echo "METHOD 2: mweb,tv,web_safari + bgutil PO Token provider; no cookies" | tee "$LOG"
           yt-dlp --version 2>&1 | tee -a "$LOG"
           yt-dlp -v --ignore-config --no-cookies --extractor-args "youtube:player-client=mweb" -F "$URL" 2>&1 | tee -a "$LOG"
           FORMAT_STATUS=${PIPESTATUS[0]}
@@ -105,8 +105,8 @@ jobs:
             echo "## YouTube no-cookie test results"
             echo "- Video: Gizgl2YhIWo"
             echo "- Both tests run without cookies and without Telegram credentials."
-            echo "- Method 1: web_embedded guest client"
-            echo "- Method 2: mweb + bgutil automatic PO Token provider"
+            echo "- Method 1: tv,web_safari guest clients"
+            echo "- Method 2: mweb,tv,web_safari + bgutil automatic PO Token provider"
             echo
             for f in test-output/method1.log test-output/method2.log test-output/bgutil-server.log; do
               if [ -f "$f" ]; then
