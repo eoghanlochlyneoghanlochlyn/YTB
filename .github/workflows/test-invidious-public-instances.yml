@@ -2,7 +2,9 @@ name: Test Invidious public instances
 
 on:
   workflow_dispatch:
-  workflow_call:
+  push:
+    paths:
+      - '.github/workflows/test-invidious-public-instances.yml'
 
 permissions:
   contents: read
