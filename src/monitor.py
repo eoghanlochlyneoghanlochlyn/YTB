@@ -202,14 +202,18 @@ def main():
                         sent.add(video_id)
                         continue
 
-                    description = (info.get("description") or "").strip()
+                    description = info.get("description") or ""
                     caption = description if len(description) <= TELEGRAM_CAPTION_LIMIT else ""
                     message_id = telegram_send_video(token, chat_id, file_path, caption)
-                    if description and len(description) > TELEGRAM_CAPTION_LIMIT:
-                        telegram_send_description(token, chat_id, description)
-
+                    # Mark the video as sent immediately after Telegram accepts it,
+                    # so a failure in a long-description follow-up cannot duplicate the video.
                     sent.add(video_id)
                     log.info("Posted %s to Telegram (message_id=%s; description_chars=%d)", video_id, message_id, len(description))
+                    if description and len(description) > TELEGRAM_CAPTION_LIMIT:
+                        try:
+                            telegram_send_description(token, chat_id, description)
+                        except Exception:
+                            log.exception("Video %s was posted, but its long description could not be sent", video_id)
                 finally:
                     if file_path.exists():
                         file_path.unlink()
