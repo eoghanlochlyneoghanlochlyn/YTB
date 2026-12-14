@@ -1,0 +1,14 @@
+{
+  "quality": 360,
+  "max_upload_mb": 49,
+  "check_interval_minutes": 15,
+  "baseline_on_first_run": true,
+  "max_videos_per_channel_per_run": 3,
+  "channels": [
+    {
+      "name": "Example channel",
+      "channel_id": "UC_REPLACE_WITH_CHANNEL_ID",
+      "enabled": false
+    }
+  ]
+}
