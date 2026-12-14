@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
@@ -16,6 +15,8 @@ HISTORY_PATH = ROOT / "data" / "sent_videos.json"
 DOWNLOAD_DIR = ROOT / "downloads"
 
 log = logging.getLogger("ytb")
+TELEGRAM_CAPTION_LIMIT = 1024
+TELEGRAM_TEXT_LIMIT = 4096
 
 
 def load_json(path, default):
@@ -68,7 +69,7 @@ def inspect_video(url):
 
 def has_reusable_license(info):
     license_text = str(info.get("license") or "").strip().lower()
-    # Fail closed: only proceed when YouTube metadata explicitly says Creative Commons.
+    # Fail closed: only proceed when the individual video's metadata explicitly identifies CC BY.
     return "creative commons" in license_text or "cc by" in license_text
 
 
@@ -97,16 +98,28 @@ def download_video(url, quality, output_dir):
         return filename, info
 
 
+def telegram_api(token, method, data):
+    response = requests.post(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=data,
+        timeout=(30, 120),
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram API error: {payload}")
+    return payload["result"]
+
+
 def telegram_send_video(token, chat_id, file_path, caption):
     endpoint = f"https://api.telegram.org/bot{token}/sendVideo"
+    data = {"chat_id": chat_id, "supports_streaming": "true"}
+    if caption:
+        data["caption"] = caption
     with file_path.open("rb") as video:
         response = requests.post(
             endpoint,
-            data={
-                "chat_id": chat_id,
-                "caption": caption[:1024],
-                "supports_streaming": "true",
-            },
+            data=data,
             files={"video": (file_path.name, video, "video/mp4")},
             timeout=(30, 240),
         )
@@ -115,6 +128,17 @@ def telegram_send_video(token, chat_id, file_path, caption):
     if not payload.get("ok"):
         raise RuntimeError(f"Telegram API error: {payload}")
     return payload["result"]["message_id"]
+
+
+def telegram_send_description(token, chat_id, description):
+    # Telegram video captions are limited to 1024 characters. Preserve longer
+    # YouTube descriptions verbatim by sending them as consecutive text messages.
+    for offset in range(0, len(description), TELEGRAM_TEXT_LIMIT):
+        telegram_api(token, "sendMessage", {
+            "chat_id": chat_id,
+            "text": description[offset:offset + TELEGRAM_TEXT_LIMIT],
+            "disable_web_page_preview": "true",
+        })
 
 
 def main():
@@ -131,7 +155,7 @@ def main():
     history = load_json(HISTORY_PATH, {"sent": [], "initialized_channels": []})
     sent = set(history.get("sent", []))
     initialized = set(history.get("initialized_channels", []))
-    quality = int(config.get("quality", 360))
+    quality = int(config.get("quality", 480))
     max_bytes = int(config.get("max_upload_mb", 49)) * 1024 * 1024
     max_per_channel = int(config.get("max_videos_per_channel_per_run", 3))
     baseline = bool(config.get("baseline_on_first_run", True))
@@ -156,10 +180,9 @@ def main():
             for video in videos:
                 sent.add(video["id"])
             initialized.add(channel_id)
-            log.info("Baseline created for %s (%d recent feed entries)", channel_name, len(videos))
+            log.info("Baseline created for %s (%d recent feed entries); no old videos posted", channel_name, len(videos))
             continue
 
-        # YouTube RSS is newest-first: take the newest unseen entries, then post them oldest-first.
         new_videos = [v for v in videos if v["id"] not in sent]
         for video in reversed(new_videos[:max_per_channel]):
             video_id = video["id"]
@@ -167,7 +190,7 @@ def main():
                 log.info("Inspecting %s — %s", channel_name, video["title"])
                 info = inspect_video(video["url"])
                 if not has_reusable_license(info):
-                    log.warning("Skipped %s: no explicit Creative Commons licence in metadata", video_id)
+                    log.warning("Skipped %s: no explicit Creative Commons licence in per-video metadata", video_id)
                     sent.add(video_id)
                     continue
 
@@ -179,26 +202,25 @@ def main():
                         sent.add(video_id)
                         continue
 
-                    title = info.get("title") or video["title"]
-                    license_text = info.get("license") or "Creative Commons"
-                    caption = f"{title}\n\nمنبع: {video['url']}\nمجوز: {license_text}"
+                    description = (info.get("description") or "").strip()
+                    caption = description if len(description) <= TELEGRAM_CAPTION_LIMIT else ""
                     message_id = telegram_send_video(token, chat_id, file_path, caption)
+                    if description and len(description) > TELEGRAM_CAPTION_LIMIT:
+                        telegram_send_description(token, chat_id, description)
+
                     sent.add(video_id)
-                    log.info("Posted %s to Telegram (message_id=%s)", video_id, message_id)
+                    log.info("Posted %s to Telegram (message_id=%s; description_chars=%d)", video_id, message_id, len(description))
                 finally:
                     if file_path.exists():
                         file_path.unlink()
             except Exception:
                 log.exception("Failed processing video %s", video_id)
-                # Do not mark as sent on a transient download/Telegram failure.
                 continue
 
         initialized.add(channel_id)
 
-    history["sent"] = sorted(sent)
+    history["sent"] = sorted(sent)[-5000:]
     history["initialized_channels"] = sorted(initialized)
-    # Keep state bounded while retaining ample duplicate protection.
-    history["sent"] = history["sent"][-5000:]
     save_json(HISTORY_PATH, history)
 
 
