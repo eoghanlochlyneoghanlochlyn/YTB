@@ -1,0 +1,175 @@
+name: Test Piped and Invidious extraction
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/test-piped-invidious.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: piped-invidious-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  test-providers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependency
+        run: python -m pip install --upgrade requests
+
+      - name: Test Piped and Invidious APIs and download actual video
+        shell: bash
+        run: |
+          mkdir -p test-output
+          cat > test-output/test_providers.py <<'PY'
+          import json, re, sys, time
+          from pathlib import Path
+          from urllib.parse import urlparse
+          import requests
+
+          VIDEO_ID = "Gizgl2YhIWo"
+          MAX_BYTES = 49 * 1024 * 1024
+          OUT = Path("test-output")
+          S = requests.Session()
+          S.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"})
+
+          def get_json(url, timeout=18):
+              r = S.get(url, timeout=timeout)
+              r.raise_for_status()
+              return r.json()
+
+          def download(url, filename):
+              r = S.get(url, stream=True, timeout=(15, 45))
+              r.raise_for_status()
+              length = int(r.headers.get("content-length") or 0)
+              if length > MAX_BYTES:
+                  raise RuntimeError(f"File too large from Content-Length: {length}")
+              total = 0
+              path = OUT / filename
+              with path.open("wb") as f:
+                  for chunk in r.iter_content(256 * 1024):
+                      if not chunk:
+                          continue
+                      total += len(chunk)
+                      if total > MAX_BYTES:
+                          raise RuntimeError("Download exceeded 49 MiB cap")
+                      f.write(chunk)
+              if total < 1024:
+                  path.unlink(missing_ok=True)
+                  raise RuntimeError(f"Downloaded file too small: {total} bytes")
+              return path, total, r.headers.get("content-type", "")
+
+          def test_piped():
+              log = []
+              try:
+                  doc = S.get("https://raw.githubusercontent.com/TeamPiped/documentation/main/content/docs/public-instances/index.md", timeout=20)
+                  doc.raise_for_status()
+                  hosts = list(dict.fromkeys(re.findall(r"https://[A-Za-z0-9.-]+", doc.text)))
+                  hosts = [h.rstrip("/") for h in hosts if "piped" in urlparse(h).netloc]
+                  log.append(f"Discovered {len(hosts)} Piped API candidates from official instance list")
+              except Exception as e:
+                  hosts = ["https://pipedapi.kavin.rocks", "https://pipedapi-libre.kavin.rocks", "https://pipedapi.leptons.xyz"]
+                  log.append(f"Official list retrieval failed; trying documented fallback instances: {e}")
+
+              for host in hosts[:18]:
+                  try:
+                      data = get_json(f"{host}/streams/{VIDEO_ID}")
+                      streams = data.get("videoStreams") or []
+                      candidates = []
+                      for x in streams:
+                          h = int(x.get("height") or re.search(r"(\d+)p", x.get("quality", "")).group(1) if re.search(r"(\d+)p", x.get("quality", "")) else 0)
+                          if h and h <= 480 and not x.get("videoOnly") and x.get("url"):
+                              candidates.append((h, x))
+                      candidates.sort(key=lambda z: z[0], reverse=True)
+                      if not candidates:
+                          log.append(f"{host}: API responded but no <=480p muxed video stream (title={data.get('title')!r})")
+                          continue
+                      h, stream = candidates[0]
+                      path, size, ctype = download(stream["url"], f"piped-{h}p.mp4")
+                      log.append(f"SUCCESS {host}: title={data.get('title')!r}; {h}p; {size} bytes; {ctype}; file={path}")
+                      return True, log
+                  except Exception as e:
+                      log.append(f"{host}: FAILED: {type(e).__name__}: {e}")
+              return False, log
+
+          def test_invidious():
+              log = []
+              try:
+                  instances = get_json("https://api.invidious.io/instances.json?sort_by=health", timeout=20)
+                  hosts = []
+                  for item in instances:
+                      if isinstance(item, list) and len(item) >= 2:
+                          domain, meta = item[0], item[1]
+                          if isinstance(meta, dict) and meta.get("api") and meta.get("https"):
+                              hosts.append("https://" + domain.strip("/"))
+                  log.append(f"Discovered {len(hosts)} API-enabled HTTPS Invidious instances from official instance API")
+              except Exception as e:
+                  hosts = ["https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yt.chocolatemoo53.com", "https://invidious.tiekoetter.com"]
+                  log.append(f"Official instance API failed; trying currently documented instances: {e}")
+
+              for host in hosts[:12]:
+                  try:
+                      data = get_json(f"{host}/api/v1/videos/{VIDEO_ID}?region=US")
+                      streams = data.get("formatStreams") or []
+                      candidates = []
+                      for x in streams:
+                          label = x.get("qualityLabel") or x.get("quality") or ""
+                          m = re.search(r"(\d+)p", label)
+                          h = int(m.group(1)) if m else 0
+                          if h and h <= 480 and x.get("url"):
+                              candidates.append((h, x))
+                      candidates.sort(key=lambda z: z[0], reverse=True)
+                      if not candidates:
+                          log.append(f"{host}: API responded but no <=480p muxed formatStreams (title={data.get('title')!r})")
+                          continue
+                      h, stream = candidates[0]
+                      ext = stream.get("container") or "mp4"
+                      path, size, ctype = download(stream["url"], f"invidious-{h}p.{ext}")
+                      log.append(f"SUCCESS {host}: title={data.get('title')!r}; {h}p; {size} bytes; {ctype}; file={path}")
+                      return True, log
+                  except Exception as e:
+                      log.append(f"{host}: FAILED: {type(e).__name__}: {e}")
+              return False, log
+
+          results = {}
+          for name, fn in (("PIPED", test_piped), ("INVIDIOUS", test_invidious)):
+              ok, lines = fn()
+              results[name] = ok
+              (OUT / f"{name.lower()}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+              print(f"\n===== {name} {'PASS' if ok else 'FAIL'} =====")
+              print("\n".join(lines))
+
+          summary = ["## Piped / Invidious real-download test", f"- Video ID: {VIDEO_ID}", "- No cookies, no YouTube credentials, no Telegram sending.", "- Target: muxed stream at <=480p, max 49 MiB.", ""]
+          summary += [f"- **{k}: {'PASS' if v else 'FAIL'}**" for k, v in results.items()]
+          for name in ("piped", "invidious"):
+              summary += ["", f"### {name.title()}"]
+              p = OUT / f"{name}.log"
+              summary += ["", *[f"- {line}" for line in p.read_text(encoding="utf-8").splitlines()]]
+          Path("test-output/summary.md").write_text("\n".join(summary), encoding="utf-8")
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n".join(summary))
+          sys.exit(0 if any(results.values()) else 1)
+          PY
+          python test-output/test_providers.py
+
+      - name: Upload diagnostics and downloaded files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piped-invidious-test-results
+          path: test-output/
+          if-no-files-found: warn
+          retention-days: 7
