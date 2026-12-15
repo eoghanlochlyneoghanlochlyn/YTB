@@ -1,0 +1,82 @@
+name: Test RapidAPI YouTube downloader
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rapidapi-youtube-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  test-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test RapidAPI metadata and download response
+        env:
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, re, sys
+          import requests
+
+          VIDEO_ID = "Gizgl2YhIWo"
+          HOST = "free-youtube-video-downloader.p.rapidapi.com"
+          KEY = os.environ.get("RAPIDAPI_KEY")
+          if not KEY:
+              raise SystemExit("RAPIDAPI_KEY secret is missing")
+
+          url = f"https://{HOST}/videos"
+          headers = {
+              "X-RapidAPI-Key": KEY,
+              "X-RapidAPI-Host": HOST,
+              "Accept": "application/json",
+          }
+          print(f"Calling GET /videos for video ID {VIDEO_ID}")
+          response = requests.get(url, headers=headers, params={"id": VIDEO_ID}, timeout=45)
+          print("HTTP status:", response.status_code)
+          print("Rate-limit headers:", json.dumps({
+              k: v for k, v in response.headers.items()
+              if "ratelimit" in k.lower() or "quota" in k.lower()
+          }, indent=2))
+          response.raise_for_status()
+          try:
+              data = response.json()
+          except Exception:
+              print("Response is not JSON. Content-Type:", response.headers.get("content-type"))
+              print("Body preview:", response.text[:1500])
+              raise
+
+          # Do not print credentials, request headers, or signed media URLs in logs.
+          def redact(obj):
+              if isinstance(obj, dict):
+                  out = {}
+                  for k, v in obj.items():
+                      if isinstance(v, str) and re.search(r"url|link|download|stream|file", k, re.I):
+                          out[k] = "[URL REDACTED]" if v.startswith(("http://", "https://")) else v[:200]
+                      else:
+                          out[k] = redact(v)
+                  return out
+              if isinstance(obj, list):
+                  return [redact(x) for x in obj[:20]]
+              return obj
+
+          print("Top-level response keys:", list(data) if isinstance(data, dict) else type(data).__name__)
+          print("Sanitized response preview:")
+          print(json.dumps(redact(data), ensure_ascii=False, indent=2)[:12000])
+
+          # Record only the response schema/metadata in the job summary.
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("## RapidAPI YouTube downloader diagnostic\\n")
+              f.write(f"- Video ID: {VIDEO_ID}\\n- HTTP: {response.status_code}\\n")
+              f.write(f"- Top-level keys: {', '.join(data.keys()) if isinstance(data, dict) else type(data).__name__}\\n")
+              f.write("- Full signed download URLs are intentionally hidden from logs.\\n")
+          PY
