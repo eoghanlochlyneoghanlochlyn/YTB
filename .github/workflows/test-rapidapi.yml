@@ -31,7 +31,7 @@ jobs:
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
         run: |
           python - <<'PY'
-          import json, os, re, sys
+          import json, os, re
           import requests
 
           VIDEO_ID = "Gizgl2YhIWo"
@@ -49,40 +49,42 @@ jobs:
           print(f"Calling GET /videos for video ID {VIDEO_ID}")
           response = requests.get(url, headers=headers, params={"id": VIDEO_ID}, timeout=45)
           print("HTTP status:", response.status_code)
+          print("Content-Type:", response.headers.get("content-type"))
           print("Rate-limit headers:", json.dumps({
               k: v for k, v in response.headers.items()
               if "ratelimit" in k.lower() or "quota" in k.lower()
           }, indent=2))
-          response.raise_for_status()
-          try:
-              data = response.json()
-          except Exception:
-              print("Response is not JSON. Content-Type:", response.headers.get("content-type"))
-              print("Body preview:", response.text[:1500])
-              raise
 
-          # Do not print credentials, request headers, or signed media URLs in logs.
           def redact(obj):
               if isinstance(obj, dict):
                   out = {}
                   for k, v in obj.items():
-                      if isinstance(v, str) and re.search(r"url|link|download|stream|file", k, re.I):
-                          out[k] = "[URL REDACTED]" if v.startswith(("http://", "https://")) else v[:200]
+                      if re.search(r"key|token|authorization|cookie|url|link|download|stream|file", k, re.I):
+                          if isinstance(v, str):
+                              out[k] = "[REDACTED]"
+                          else:
+                              out[k] = redact(v)
                       else:
                           out[k] = redact(v)
                   return out
               if isinstance(obj, list):
                   return [redact(x) for x in obj[:20]]
+              if isinstance(obj, str):
+                  return re.sub(r"https?://\S+", "[URL REDACTED]", obj)
               return obj
 
-          print("Top-level response keys:", list(data) if isinstance(data, dict) else type(data).__name__)
-          print("Sanitized response preview:")
-          print(json.dumps(redact(data), ensure_ascii=False, indent=2)[:12000])
+          try:
+              data = response.json()
+              print("Sanitized response:")
+              print(json.dumps(redact(data), ensure_ascii=False, indent=2)[:8000])
+          except ValueError:
+              print("Sanitized body preview:", redact(response.text[:3000]))
 
-          # Record only the response schema/metadata in the job summary.
+          if not response.ok:
+              raise SystemExit(f"RapidAPI returned HTTP {response.status_code}; inspect sanitized response above.")
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              f.write("## RapidAPI YouTube downloader diagnostic\\n")
-              f.write(f"- Video ID: {VIDEO_ID}\\n- HTTP: {response.status_code}\\n")
-              f.write(f"- Top-level keys: {', '.join(data.keys()) if isinstance(data, dict) else type(data).__name__}\\n")
-              f.write("- Full signed download URLs are intentionally hidden from logs.\\n")
+              f.write("## RapidAPI YouTube downloader diagnostic\n")
+              f.write(f"- Video ID: {VIDEO_ID}\n- HTTP: {response.status_code}\n")
+              f.write("- Response was sanitized; signed media URLs and credentials are hidden.\n")
           PY
